@@ -25,11 +25,13 @@
 
 ```powershell
 cd D:\ProgramProject\vrchat-just-desktop-use-vr
-python -m vdvr.live --api --api-port 7878 --height 1.70 --profile standard
+python -m vdvr.live --api --api-port 7878 --motion-url http://INFERENCE_HOST:7880 --height 1.70 --profile standard
 ```
 
 - 监听地址默认 `127.0.0.1:7878`（仅本机，无鉴权）。
-- 进程一启动 HTTP 就已经在监听；ARDY encoder / 模型在后台加载。
+- 推理机先运行 `ardy-0.5b-infer/motion_server.py`，再把 `INFERENCE_HOST` 换成该机器的地址。远程模式只需要本机的 NumPy 和播放器，`/perform` 同样通过本机 GlassVR 和 OSC 播放。若服务配置了令牌，通过本机环境变量 `ARDY_MOTION_TOKEN` 提供。
+- 远程模式的 `motion` 指向本机下载的临时文件，下一次成功下载或进程退出时会清理。
+- 省略 `--motion-url` 和 `ARDY_MOTION_URL` 即使用本机推理。此时 HTTP 先监听，ARDY encoder / 模型在后台加载。
 - 首次加载约 15–25 s。加载完成前：
   - `GET /health` 返回 `ready: false`
   - `POST /perform` 返回 `503`

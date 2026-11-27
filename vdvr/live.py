@@ -1,15 +1,14 @@
 """Natural-language live ARDY control for vdvr.
 
-Keeps an ARDY text->motion worker loaded, asks for a prompt in the console,
-generates a clip, and plays it through GlassVR (head/hands) + VRChat OSC
-(body).  The current clip loops while you type the next prompt.
+Asks a local worker or remote motion service to generate a clip and plays it
+once through GlassVR (head/hands) and VRChat OSC (body).
 
 The worker must run in the ARDY python environment (torch + the ARDY model).
 The live controller itself only needs the normal vdvr environment (numpy).
 
 Example::
 
-    python -m vdvr.live --height 1.70 --profile standard
+    python -m vdvr.live --motion-url http://inference-host:7880
     prompt> a person waves with their right hand
     prompt> a person walks forward and stops
 """
@@ -27,9 +26,10 @@ from pathlib import Path
 
 from . import config as config_module
 from .ardy import ArdyPlayer, ArdySource
+from .remote_motion import RemoteMotionWorker
 
 DEFAULT_INFER_REPO = Path(
-    os.environ.get("ARDY_INFER_REPO", r"E:\360Downloads\SeedData\repos\ardy-0.5b-infer")
+    os.environ.get("ARDY_INFER_REPO", r"E:\360Downloads\Adry_Qwen\repos\ardy-0.5b-infer")
 )
 DEFAULT_WORKER_PYTHON = Path(
     os.environ.get(
@@ -224,6 +224,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Generate ARDY motions from natural language and play them in VRChat.",
     )
     parser.add_argument("--config", type=str, default=None, help="vdvr config.json")
+    parser.add_argument(
+        "--motion-url", default=os.environ.get("ARDY_MOTION_URL"),
+        help="remote ARDY motion service base URL (or ARDY_MOTION_URL)",
+    )
     parser.add_argument("--infer-repo", type=Path, default=DEFAULT_INFER_REPO)
     parser.add_argument("--worker-python", type=Path, default=DEFAULT_WORKER_PYTHON)
     parser.add_argument(
@@ -250,10 +254,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run_api(args, cfg: dict, height: float, profile: str) -> int:
-    from .ai import AiServer, PerformanceController
-
-    worker = LiveWorker(
+def _make_worker(args) -> LiveWorker | RemoteMotionWorker:
+    if args.motion_url:
+        return RemoteMotionWorker(args.motion_url, os.environ.get("ARDY_MOTION_TOKEN", ""))
+    for path, exists, label in (
+        (args.infer_repo, args.infer_repo.is_dir(), "ARDY infer repo"),
+        (args.worker_python, args.worker_python.is_file(), "ARDY python"),
+        (args.worker_script, args.worker_script.is_file(), "worker script"),
+    ):
+        if not exists:
+            raise ValueError(f"{label} not found: {path}. Use --motion-url for remote inference.")
+    return LiveWorker(
         args.worker_python,
         args.worker_script,
         args.infer_repo,
@@ -261,6 +272,11 @@ def _run_api(args, cfg: dict, height: float, profile: str) -> int:
         checkpoints_dir=args.checkpoints_dir,
         no_encoder=args.no_encoder,
     )
+
+
+def _run_api(args, cfg: dict, height: float, profile: str, worker: LiveWorker | RemoteMotionWorker) -> int:
+    from .ai import AiServer, PerformanceController
+
     controller = PerformanceController(
         cfg,
         height,
@@ -301,14 +317,10 @@ def main(argv: list[str] | None = None) -> int:
     height = float(cfg["body"]["height"])
     profile = str(cfg["body"]["profile"])
 
-    if not args.infer_repo.is_dir():
-        print(f"[live] ARDY infer repo not found: {args.infer_repo}", file=sys.stderr)
-        return 2
-    if not args.worker_python.is_file():
-        print(f"[live] ARDY python not found: {args.worker_python}", file=sys.stderr)
-        return 2
-    if not args.worker_script.is_file():
-        print(f"[live] worker script not found: {args.worker_script}", file=sys.stderr)
+    try:
+        worker = _make_worker(args)
+    except ValueError as exc:
+        print(f"[live] {exc}", file=sys.stderr)
         return 2
 
     if not args.dry_run:
@@ -318,16 +330,8 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
     if args.api:
-        return _run_api(args, cfg, height, profile)
+        return _run_api(args, cfg, height, profile, worker)
 
-    worker = LiveWorker(
-        args.worker_python,
-        args.worker_script,
-        args.infer_repo,
-        model=args.model,
-        checkpoints_dir=args.checkpoints_dir,
-        no_encoder=args.no_encoder,
-    )
     try:
         worker.start()
         worker.wait_ready()
@@ -370,7 +374,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[live] motion file missing: {motion_path}", file=sys.stderr)
                 continue
             try:
-                source = ArdySource(motion_path, height=height, profile=profile)
+                source = ArdySource(
+                    motion_path, height=height, profile=profile,
+                    allow_pickle=response.get("allow_pickle", True),
+                )
             except Exception as exc:  # noqa: BLE001
                 print(f"[live] retarget failed: {exc}", file=sys.stderr)
                 continue

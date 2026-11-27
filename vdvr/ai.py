@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .ardy import ArdyPlayer, ArdySource
 from .live import LiveWorker
+from .remote_motion import RemoteMotionWorker
 
 
 class NotReadyError(RuntimeError):
@@ -38,7 +39,7 @@ class PerformanceController:
         cfg: dict,
         height: float,
         profile: str,
-        worker: LiveWorker,
+        worker: LiveWorker | RemoteMotionWorker,
         *,
         dry_run: bool = False,
         fade_in: float = 0.4,
@@ -62,7 +63,7 @@ class PerformanceController:
 
     def initialize(self) -> None:
         self.state = "loading"
-        print("[ai] starting ARDY worker (encoder + model)...", flush=True)
+        print("[ai] initializing the motion backend...", flush=True)
         try:
             self.worker.start()
             self.worker.wait_ready()
@@ -129,7 +130,10 @@ class PerformanceController:
                 raise RuntimeError(f"generated motion not found: {motion_path}")
             self.motion = str(motion_path)
 
-            source = ArdySource(motion_path, height=self.height, profile=self.profile)
+            source = ArdySource(
+                motion_path, height=self.height, profile=self.profile,
+                allow_pickle=response.get("allow_pickle", True),
+            )
             player = ArdyPlayer(
                 source,
                 self.cfg,

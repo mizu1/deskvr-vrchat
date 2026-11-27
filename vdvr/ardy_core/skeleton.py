@@ -96,10 +96,14 @@ class SomaMotion:
         return np.any(flags[:, :3] if side == "Left" else flags[:, 3:], axis=1)
 
 
-def load_motion(path: str | Path) -> SomaMotion:
+def load_motion(path: str | Path, *, allow_pickle: bool = True) -> SomaMotion:
     """Load an ARDY ``motion.npz`` (or any npz with the same fields)."""
     path = Path(path)
-    data = np.load(path, allow_pickle=True)
+    with np.load(path, allow_pickle=allow_pickle) as data:
+        return _decode_motion(data, path)
+
+
+def _decode_motion(data, path: Path) -> SomaMotion:
     keys = set(data.files)
 
     fps = float(np.asarray(data["fps"]).reshape(-1)[0]) if "fps" in keys else 30.0

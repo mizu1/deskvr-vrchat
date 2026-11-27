@@ -4,6 +4,8 @@
 > 同时通过 VRChat 官方 **OSC Trackers** 把合成出来的髋/胸/脚/膝/肘数据喂给游戏，
 > 让游戏和别的玩家都认为你戴着全身追踪。
 
+在浏览器中打开 [交互项目介绍](site/index.html)，可体验姿态演示、查看输出链路，并复制启动命令。
+
 ---
 
 ## 0. 最短路径
@@ -58,7 +60,19 @@ python -m vdvr.ardy E:\...\motion.npz --height 1.70 --profile standard --calibra
 
 ## 0.6 自然语言实时生成
 
-先停 `run.py`，保持 GlassVR/SteamVR/VRChat 运行：
+先停 `run.py`，保持 GlassVR/SteamVR/VRChat 运行。将 ARDY 权重与推理环境放在推理机上，在 `ardy-0.5b-infer` 目录用 ARDY 的 Python 运行 `motion_server.py`（默认端口 7880）。跨机器连接时在推理机用 `--host` 绑定局域网地址，并在两端的环境变量中设置同一个 `ARDY_MOTION_TOKEN`。
+
+在 VRChat 机器上安装 `requirements-ardy.txt` 后运行：
+
+```powershell
+python -m vdvr.live --motion-url http://INFERENCE_HOST:7880 --height 1.70 --profile standard
+```
+
+将 `INFERENCE_HOST` 换成推理机的地址。同机测试可以用 `127.0.0.1`，也可以通过 `ARDY_MOTION_URL` 设置服务地址。远程模式通过 HTTP 下载动作文件，再在 VRChat 机器上重定向和播放。
+
+### 本机推理模式
+
+如果 ARDY 推理环境和权重都在 VRChat 机器上，可省略 `--motion-url`：
 
 ```powershell
 cd D:\ProgramProject\vrchat-just-desktop-use-vr
@@ -93,7 +107,7 @@ prompt> a person sits down on the floor
 给 AI / Agent 调用的本地接口：自然语言 → 生成动作 → **播放一次** → 回默认姿势，不循环。
 
 ```powershell
-python -m vdvr.live --api --api-port 7878 --height 1.70 --profile standard
+python -m vdvr.live --api --api-port 7878 --motion-url http://INFERENCE_HOST:7880 --height 1.70 --profile standard
 ```
 
 ```powershell

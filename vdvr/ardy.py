@@ -90,6 +90,8 @@ class ArdySource:
         motion_path: str | Path,
         height: float = 1.70,
         profile: str = "standard",
+        *,
+        allow_pickle: bool = True,
     ) -> None:
         ardy = _ARDY
         if profile not in PROFILES:
@@ -97,7 +99,7 @@ class ArdySource:
         self._ardy = ardy
         self.profile = profile
         self.height = float(height)
-        self.motion = ardy.load_motion(motion_path)
+        self.motion = ardy.load_motion(motion_path, allow_pickle=allow_pickle)
         self.body_slots = tuple(SLOT_TO_NAME[n] for n in PROFILES[profile])
         self.slot_numbers = tuple(PROFILES[profile])
 
