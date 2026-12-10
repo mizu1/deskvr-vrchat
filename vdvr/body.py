@@ -62,6 +62,7 @@ class BodyInput:
     running: bool = False
     crouch: float = 0.0  # 0..1, already applied to head_pos by the caller
     jumping: bool = False
+    right_arm_aim: bool = False
 
 
 @dataclass
@@ -87,6 +88,10 @@ class BodyModel:
     @property
     def eye_height(self) -> float:
         return self.height - 0.13
+
+    @property
+    def shoulder_offset(self) -> Vec3:
+        return (0.100 * self.height, -0.075 * self.height / 1.70, 0.0)
 
     def tracker_indices(self) -> tuple[int, ...]:
         return PROFILES[self.profile]
@@ -126,8 +131,8 @@ class BodyModel:
         hip_y = hy - 0.42 * self.height
         neck_y = hy - 0.07 * s
         chest_y = hip_y + 0.58 * (neck_y - hip_y)
-        shoulder_y = neck_y - 0.005 * s
-        shoulder_half = 0.100 * self.height
+        shoulder_half, shoulder_drop, _ = self.shoulder_offset
+        shoulder_y = hy + shoulder_drop
 
         hip_pos = (
             hx + self._idle * (1.0 - self.move_amp),
@@ -189,7 +194,8 @@ class BodyModel:
         left_elbow = vlerp(left_shoulder, state.left_wrist, 0.5)
         right_elbow = vlerp(right_shoulder, state.right_wrist, 0.5)
         left_elbow = vadd(left_elbow, vmul(right, -0.025 * s))
-        right_elbow = vadd(right_elbow, vmul(right, 0.025 * s))
+        if not state.right_arm_aim:
+            right_elbow = vadd(right_elbow, vmul(right, 0.025 * s))
 
         left_arm_yaw = math.degrees(
             math.atan2(state.left_wrist[0] - left_shoulder[0], state.left_wrist[2] - left_shoulder[2])

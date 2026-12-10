@@ -27,7 +27,8 @@
     "menu_via": "controller",
     "jump_via": "both",
     "pointer_key": "ALT",
-    "pointer_sensitivity": 0.08
+    "pointer_fov_y": 60.0,
+    "pointer_depth": 1.0
   },
   "start": {
     "enabled": true,

@@ -16,6 +16,8 @@ import os
 import time
 from ctypes import wintypes
 
+from .math3d import clamp
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -26,8 +28,12 @@ user32.GetCursorPos.restype = wintypes.BOOL
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.SetCursorPos.restype = wintypes.BOOL
 user32.GetForegroundWindow.restype = wintypes.HWND
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-user32.GetWindowRect.restype = wintypes.BOOL
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClientRect.restype = wintypes.BOOL
+user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ScreenToClient.restype = wintypes.BOOL
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ClientToScreen.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
@@ -157,12 +163,35 @@ class WinInput:
         return self._fg_name in self.capture_processes
 
     # ------------------------------------------------------------- mouse
-    def _foreground_center(self) -> tuple[int, int]:
+    def _client_size(self) -> tuple[int, int] | None:
         rect = wintypes.RECT()
-        if self._fg_hwnd and user32.GetWindowRect(self._fg_hwnd, ctypes.byref(rect)):
-            if rect.right > rect.left + 32 and rect.bottom > rect.top + 32:
-                return ((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+        if self._fg_hwnd and user32.GetClientRect(self._fg_hwnd, ctypes.byref(rect)):
+            if rect.right > 32 and rect.bottom > 32:
+                return rect.right, rect.bottom
+        return None
+
+    def _foreground_center(self) -> tuple[int, int]:
+        size = self._client_size()
+        if size:
+            center = wintypes.POINT(size[0] // 2, size[1] // 2)
+            if user32.ClientToScreen(self._fg_hwnd, ctypes.byref(center)):
+                return center.x, center.y
         return (user32.GetSystemMetrics(0) // 2, user32.GetSystemMetrics(1) // 2)
+
+    def pointer_position(self) -> tuple[float, float, float] | None:
+        """Read client coordinates as (right, up, aspect ratio) without warping."""
+        size = self._client_size()
+        point = wintypes.POINT()
+        if not size or not user32.GetCursorPos(ctypes.byref(point)):
+            return None
+        if not user32.ScreenToClient(self._fg_hwnd, ctypes.byref(point)):
+            return None
+        width, height = size
+        return (
+            clamp((point.x - width // 2) * 2.0 / width, -1.0, 1.0),
+            clamp((height // 2 - point.y) * 2.0 / height, -1.0, 1.0),
+            width / height,
+        )
 
     def mouse_look(self, recenter: bool = True) -> tuple[float, float]:
         """Return (dx, dy) since the last call and re-center the OS cursor."""
@@ -171,7 +200,7 @@ class WinInput:
             return (0.0, 0.0)
 
         center = self._center or self._foreground_center()
-        self._center = center
+        self._center = center if recenter else (point.x, point.y)
         dx = float(point.x - center[0])
         dy = float(point.y - center[1])
 
@@ -183,8 +212,10 @@ class WinInput:
             return (0.0, 0.0)
         return (dx, dy)
 
-    def reset_cursor_center(self) -> None:
+    def reset_cursor_center(self, *, recenter: bool = False) -> None:
         self._center = self._foreground_center()
+        if recenter:
+            user32.SetCursorPos(*self._center)
 
 
 def backend_available() -> bool:

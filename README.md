@@ -151,7 +151,7 @@ VRChat 的 **OSC Trackers** 最多支持 8 个点（髋、胸、左右脚、左�
 
 - 鼠标 = 转头（HMD yaw/pitch）；WASD = 左摇杆移动；空格 = 跳跃；鼠标左右键 = 扳机/握持。
 - 站立时双手固定在**身体空间**：转头不会带着手一起转，所以射线会扫过画面。
-- 需要像鼠标一样独立瞄准 UI 时：**按住 Alt + 移动鼠标**转动右手激光，**左键**点击，松开 Alt 恢复转头。
+- 需要独立瞄准 UI 时，在 SteamVR 的 **VR View** 窗口**按住 Alt**，把鼠标移到要点的位置。vdvr 会移动右手并让手臂和射线瞄向对应的空间点。**左键**点击，松开 Alt 恢复转头，**F9** 回正。
 - 站着不动时有呼吸/重心摆动；走路时双腿交替摆动、髋部起伏；蹲下时髋部下降、膝盖前屈。
 
 ---
@@ -277,7 +277,7 @@ python run.py
 | 输入 | 作用 |
 | --- | --- |
 | 鼠标移动 | 转头（HMD yaw / pitch） |
-| **Alt（按住）+ 鼠标** | **独立瞄准右手激光/UI 指针**（松开恢复转头） |
+| **Alt（按住）+ 鼠标** | **让右手射线跟随 VR View 窗口中的鼠标位置**（松开恢复转头） |
 | 鼠标左键 / `E` | 右手扳机（交互 / 点击 UI） |
 | 鼠标右键 / `F` | 右手握持（抓取 / 放下） |
 | `Q` / `R` | 左手扳机 / 左手握持 |
@@ -286,7 +286,8 @@ python run.py
 | `Space` | 跳跃（右手 A + OSC `/input/Jump`） |
 | `Ctrl`（按住） / `C`（切换） | 蹲下 |
 | `←` `→` | 右摇杆左右（Comfort Turning 时为快速转身） |
-| `B` / `Esc` | 打开快捷菜单（右手 B） |
+| `Esc` | 用左手打开快捷菜单，腾出右手瞄准和点击 |
+| `B` | 用右手打开快捷菜单 |
 | `Tab` | SteamVR 系统键（呼出 SteamVR 面板） |
 | `M` | 麦克风开关（OSC `/input/Voice`） |
 | `F6` | 把 **Headset Window** 切到前台 |
@@ -296,7 +297,7 @@ python run.py
 | `F10` | 紧急释放：停用抓取、所有轴归零、松开按键 |
 | `Ctrl + Alt + Q` | 退出 |
 
-> 鼠标视角是「无限旋转」：每帧把系统光标拉回目标窗口中心。
+> 转头模式每帧将光标拉回窗口中心。按住 Alt 时，光标可在窗口内自由移动。
 > 要操作桌面/登录窗口，先按 **F8**。
 
 ---
@@ -315,7 +316,7 @@ python run.py
                "mouse_sensitivity": 0.045, "invert_y": false, "recenter_mouse": true },
   "body":    { "height": 1.70, "profile": "standard" },
   "input":   { "movement_via": "controller", "menu_via": "controller", "jump_via": "both",
-               "pointer_key": "ALT", "pointer_sensitivity": 0.08 },
+               "pointer_key": "ALT", "pointer_fov_y": 60.0, "pointer_depth": 1.0 },
   "start":   { "enabled": true, "countdown": 5, "focus_game": true }
 }
 ```
@@ -323,7 +324,8 @@ python run.py
 - `body.height`：真实身高，直接影响髋高、腿长、步幅；**校准前务必设对**。
 - `body.profile`：`minimal`（髋+双脚）/ `standard`（+胸）/ `full`（8 点）。
 - `capture.mouse_sensitivity`：度/像素；建议 0.03–0.06。
-- `input.pointer_sensitivity`：Alt 指针模式的度/像素；建议 0.06–0.12。
+- `input.pointer_fov_y` 是镜像的近似垂直视场角（度）。四边整体偏内时调大，偏外时调小。优先使用单眼、画面填满窗口的 VR View。
+- `input.pointer_depth` 是目标平面离视角的前向距离（米），默认 1.0。光标和射线在此深度对齐，菜单明显偏近或偏远时可按距离调整。
 - `input.jump_via`：A 在某些组合下不进 legacy 掩码，默认 `both` 用 OSC 兜底。
 
 ---
@@ -365,7 +367,7 @@ python tools/check_env.py
 | 现象 | 处理 |
 | --- | --- |
 | 登录页点不了 / 看不到射线 | 先用桌面模式登录：`launch_vrchat_desktop.bat`，用普通鼠标点 **Steam** 或邮箱密码（QR 429 时限流，等 10 分钟）。 |
-| 射线不动 / 点不到按钮 | 按住 **Alt** 移动鼠标，看状态行 `ptr=(...)` 是否变化；按 **B** 打开快捷菜单后射线才显示；确认 `active=Y`。 |
+| 射线不动 / 点不到按钮 | 先按 **Esc** 用左手打开快捷菜单，再按住 **Alt** 移动鼠标，左键点击。检查状态行的 `ptr=(...)` 是否变化及 `active=Y`。 |
 | 鼠标不能转头 | 控制台状态必须是 `active=Y`；按 **F6** 聚焦 Headset Window；确认 `python run.py` 进程还在。 |
 | 有 HMD/手柄但不动 | 99% 是 GlassVR 版本协议：`glassvr.protocol` 设为 `both`（默认）或对应 `v23`/`v24`。 |
 | 进 VR 后没有手 | GlassVR 手柄设备未启用/端口不对；确认 `enable cr/cl`、`input mode=UDP`。 |
@@ -385,7 +387,7 @@ python tools/osc_monitor.py --port 9001           # VRChat 回了什么
 ## 9. 已知限制 / 诚实说明
 
 - **这是「合成」FBT，不是真追踪**：动作由身高、移动输入、头部朝向推出来，不会反映真实坐姿/抬腿。
-- 手部没有独立位移（Alt 指针模式只在小范围内移动/旋转右手），没有手指追踪。
+- Alt 瞄准会自动调整右手位置。最终射线位置受 VR View 镜像投影、目标距离和角色 IK 影响。手部不追踪手指。
 - 站立时身体/手不跟头转，是为了让射线扫过画面；移动时身体会跟随头。
 - 本仓库的算法、OSC 协议、GlassVR 包结构（v2.3 + v2.4）、坐标转换已做 **27 个单元测试**
   + dry-run + UDP 抓包验证。

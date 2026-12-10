@@ -7,26 +7,35 @@ import ctypes
 import math
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 from . import config as config_module
 from .body import BodyInput, BodyModel, sanitize_tracker
+from .desktop_motion import DesktopMotion, MotionServer
 from .glassvr import GlassVrClient, IndexInput
 from .math3d import (
+    Quat,
+    Vec3,
     clamp,
     q_from_euler_deg,
     q_from_yaw,
+    qmul,
     qrotate,
     right_from_yaw,
     v,
     vadd,
+    vlen,
+    vmul,
+    vsub,
     wrap180,
 )
 from .vrchat import VrchatOsc
 
 TRACKER_INTERVAL = 1.0 / 90.0
 IDLE_INTERVAL = 1.0 / 120.0
+HAND_TILT = q_from_euler_deg(-5.0, 0.0, 0.0)
 
 
 def _scaled(vec: tuple[float, float, float], height: float) -> tuple[float, float, float]:
@@ -75,6 +84,7 @@ class App:
         body_cfg = cfg["body"]
         self.height = float(body_cfg.get("height", 1.70))
         self.body = BodyModel(height=self.height, profile=body_cfg.get("profile", "standard"))
+        self.motion = DesktopMotion()
 
         self.movement_via = cfg["input"].get("movement_via", "controller").lower()
         self.menu_via = cfg["input"].get("menu_via", "controller").lower()
@@ -83,15 +93,18 @@ class App:
         self.yaw = 0.0
         self.pitch = 0.0
         self.body_yaw = 0.0
-        self.pointer_yaw = 0.0
-        self.pointer_pitch = 0.0
-        self.pointer_sensitivity = float(cfg["input"].get("pointer_sensitivity", 0.08))
+        self._pointer_pose: tuple[Vec3, Quat] | None = None
+        self._pointer_coords = (0.0, 0.0)
+        fov_y = clamp(float(cfg["input"].get("pointer_fov_y", 60.0)), 5.0, 175.0)
+        self.pointer_depth = max(0.6, float(cfg["input"].get("pointer_depth", 1.0)))
+        self._pointer_half_height = self.pointer_depth * math.tan(math.radians(fov_y * 0.5))
         self.pointer_key = str(cfg["input"].get("pointer_key", "ALT")).upper()
         self.crouch = 0.0
         self.crouch_toggle = False
         self.capture = bool(cfg["start"].get("enabled", True))
         self.tpose_until = 0.0
         self.menu_pulse_until = 0.0
+        self._menu_on_left = False
         self.system_pulse_until = 0.0
         self._menu_edge = False
         self.running_flag = True
@@ -122,7 +135,26 @@ class App:
         running = bool(active and inp.down("SHIFT"))
         return forward, strafe, running
 
-    def _hands(self, head_pos, yaw: float, tposing: bool, now: float, pointer_yaw: float = 0.0, pointer_pitch: float = 0.0):
+    def _aim_pointer(self, x: float, y: float, aspect: float) -> None:
+        self._pointer_coords = (x, y)
+        view_in_body = q_from_euler_deg(self.pitch, self.yaw - self.body_yaw, 0.0)
+        target = qrotate(view_in_body, (
+            x * aspect * self._pointer_half_height,
+            y * self._pointer_half_height,
+            self.pointer_depth,
+        ))
+        shoulder = self.body.shoulder_offset
+        direction = vsub(target, shoulder)
+        distance = vlen(direction)
+        # Place the hand on the shoulder-to-target line within the arm's reach.
+        reach = min(0.38 * self.body.height / 1.70, distance * 0.7)
+        wrist = vadd(shoulder, vmul(direction, reach / distance))
+        dx, dy, dz = direction
+        pitch = math.degrees(math.atan2(-dy, math.hypot(dx, dz)))
+        yaw = math.degrees(math.atan2(dx, dz))
+        self._pointer_pose = (wrist, q_from_euler_deg(pitch, yaw, 0.0))
+
+    def _hands(self, head_pos, yaw: float, tposing: bool, now: float):
         """Return (left_pos, right_pos, left_rot, right_rot).
 
         The hands live in *body* space, not head space.  Standing still, the
@@ -145,14 +177,13 @@ class App:
         base = _scaled((0.16, -0.22, 0.30), self.height)
         left = vadd(head_pos, qrotate(yaw_q, (-base[0] + sway_x, base[1] + sway_y, base[2])))
 
-        # Shift the right hand along with the pointer so drivers that derive the
-        # aim from the forearm/hand position also see the ray move.
-        pointer_x = base[0] + 0.18 * math.sin(math.radians(pointer_yaw))
-        pointer_y = base[1] - 0.12 * math.sin(math.radians(pointer_pitch))
-        right_pos = vadd(head_pos, qrotate(yaw_q, (pointer_x - sway_x, pointer_y + sway_y, base[2])))
-
-        left_rot = q_from_euler_deg(-5.0, yaw, 0.0)
-        right_rot = q_from_euler_deg(-5.0 + pointer_pitch, yaw + pointer_yaw, 0.0)
+        right_offset = (base[0] - sway_x, base[1] + sway_y, base[2])
+        right_rotation = HAND_TILT
+        if self._pointer_pose is not None:
+            right_offset, right_rotation = self._pointer_pose
+        right_pos = vadd(head_pos, qrotate(yaw_q, right_offset))
+        left_rot = qmul(yaw_q, HAND_TILT)
+        right_rot = qmul(yaw_q, right_rotation)
         return left, right_pos, left_rot, right_rot
 
     def _hotkeys(self, now: float, active: bool) -> None:
@@ -171,12 +202,14 @@ class App:
             self.yaw = 0.0
             self.pitch = 0.0
             self.body_yaw = 0.0
-            self.pointer_yaw = 0.0
-            self.pointer_pitch = 0.0
+            self._pointer_pose = None
+            self._pointer_coords = (0.0, 0.0)
             self.body.phase = 0.0
-            inp.reset_cursor_center()
+            inp.reset_cursor_center(recenter=active)
+            self._skip_next_mouse = True
             self._log("view + body + pointer recentered")
         if inp.just_pressed("F7"):
+            self.motion.finish()
             self.tpose_until = now + 3.5
             self._log("FBT calibration pose (T-pose + both triggers) for 3.5 s")
         if inp.just_pressed("F10"):
@@ -185,8 +218,10 @@ class App:
             self._log("EMERGENCY RELEASE - capture off (F8 to resume)")
         if not active:
             return
-        if inp.just_pressed("B") or inp.just_pressed("ESC"):
+        left_menu = inp.just_pressed("ESC")
+        if left_menu or inp.just_pressed("B"):
             self.menu_pulse_until = now + 0.10
+            self._menu_on_left = left_menu
             self._menu_edge = True
         if inp.just_pressed("C"):
             self.crouch_toggle = not self.crouch_toggle
@@ -235,6 +270,14 @@ class App:
 
         last = time.perf_counter()
         start = last
+        motion_server = None
+        if not self.dry_run and not self.demo:
+            try:
+                motion_server = MotionServer(self.motion, self.height, self.body.profile)
+                threading.Thread(target=motion_server.serve_forever, daemon=True).start()
+                self._log(f"motion endpoint: http://127.0.0.1:{motion_server.server_port}")
+            except OSError as error:
+                self._log(f"motion endpoint unavailable: {error}")
         try:
             while self.running_flag:
                 now = time.perf_counter()
@@ -266,24 +309,18 @@ class App:
                         )
                         self._warned_inactive = True
 
-                if active:
+                pointer = None
+                if active and self.input.down(self.pointer_key):
+                    pointer = self.input.pointer_position()
+                    self._skip_next_mouse = True
+                elif active:
                     dx, dy = self.input.mouse_look(recenter=self.recenter_mouse)
                     if self._skip_next_mouse:
                         self._skip_next_mouse = False
                         dx = dy = 0.0
-                    if self.input.down(self.pointer_key):
-                        # Pointer mode: the mouse aims the right hand laser
-                        # instead of turning the head.
-                        self.pointer_yaw = clamp(
-                            self.pointer_yaw + dx * self.pointer_sensitivity, -75.0, 75.0
-                        )
-                        self.pointer_pitch = clamp(
-                            self.pointer_pitch + dy * self.pointer_sensitivity, -45.0, 45.0
-                        )
-                    else:
-                        self.yaw = wrap180(self.yaw + dx * self.sensitivity)
-                        sign = -1.0 if self.invert_y else 1.0
-                        self.pitch = clamp(self.pitch + dy * self.sensitivity * sign, -80.0, 80.0)
+                    self.yaw = wrap180(self.yaw + dx * self.sensitivity)
+                    sign = -1.0 if self.invert_y else 1.0
+                    self.pitch = clamp(self.pitch + dy * self.sensitivity * sign, -80.0, 80.0)
 
                 tposing = now < self.tpose_until
 
@@ -314,6 +351,8 @@ class App:
                     self.body_yaw = wrap180(
                         self.body_yaw + body_delta * clamp(dt * 3.0, 0.0, 1.0)
                     )
+                if pointer is not None:
+                    self._aim_pointer(*pointer)
 
                 # ---------------- head / camera ----------------
                 eye_y = self.body.eye_height - 0.44 * self.crouch
@@ -322,18 +361,18 @@ class App:
                 head_quat = q_from_euler_deg(self.pitch, self.yaw, 0.0)
 
                 left_wrist, right_wrist, left_hand_quat, right_hand_quat = self._hands(
-                    head_pos, self.body_yaw, tposing, now, self.pointer_yaw, self.pointer_pitch
+                    head_pos, self.body_yaw, tposing, now
                 )
 
                 # ---------------- virtual controllers ----------------
-                menu_down = active and now < self.menu_pulse_until
+                menu_down = active and now < self.menu_pulse_until and self.menu_via in ("controller", "both")
                 turn = 0.0
                 if active:
                     turn = float(self.input.down("RIGHT")) - float(self.input.down("LEFT"))
 
                 right_state = IndexInput(
                     a=jumping and self.jump_via in ("controller", "both"),
-                    b=menu_down if self.menu_via in ("controller", "both") else False,
+                    b=menu_down and not self._menu_on_left,
                     system=now < self.system_pulse_until,
                     joystick_x=turn,
                     trigger=1.0
@@ -342,15 +381,12 @@ class App:
                     grip_pull=1.0 if (active and (self.input.down("RMB") or self.input.down("F"))) else 0.0,
                 )
                 left_state = IndexInput(
+                    b=menu_down and self._menu_on_left,
                     joystick_x=strafe if self.movement_via in ("controller", "both") else 0.0,
                     joystick_y=forward if self.movement_via in ("controller", "both") else 0.0,
                     trigger=1.0 if (active and (self.input.down("Q") or tposing)) else 0.0,
                     grip_pull=1.0 if (active and self.input.down("R")) else 0.0,
                 )
-
-                self.glass.hmd(head_pos, head_quat)
-                self.glass.left_hand(left_wrist, left_hand_quat, left_state)
-                self.glass.right_hand(right_wrist, right_hand_quat, right_state)
 
                 # ---------------- OSC inputs ----------------
                 if self.movement_via in ("osc", "both"):
@@ -358,7 +394,7 @@ class App:
                     self.osc.axis("Horizontal", strafe, now)
                 self.osc.button("Run", running and active, now)
                 if self._menu_edge and self.menu_via in ("osc", "both"):
-                    self.osc.tap("QuickMenuToggleRight")
+                    self.osc.tap("QuickMenuToggleLeft" if self._menu_on_left else "QuickMenuToggleRight")
                 self._menu_edge = False
 
                 # ---------------- fake FBT ----------------
@@ -373,8 +409,18 @@ class App:
                     running=running,
                     crouch=self.crouch,
                     jumping=jumping,
+                    right_arm_aim=self._pointer_pose is not None and not tposing,
                 )
                 trackers = self.body.update(dt, body_state)
+                left_pose = (left_wrist, left_hand_quat)
+                right_pose = (right_wrist, right_hand_quat)
+                if not tposing:
+                    head_pos, left_pose, right_pose, trackers = self.motion.overlay(
+                        now, self.body_yaw, head_pos, left_pose, right_pose, trackers,
+                    )
+                self.glass.hmd(head_pos, head_quat)
+                self.glass.left_hand(*left_pose, left_state)
+                self.glass.right_hand(*right_pose, right_state)
 
                 self._tracker_accum += dt
                 if self._tracker_accum >= TRACKER_INTERVAL:
@@ -396,6 +442,10 @@ class App:
         except KeyboardInterrupt:
             self._log("interrupted")
         finally:
+            if motion_server is not None:
+                self.motion.finish()
+                motion_server.shutdown()
+                motion_server.server_close()
             self.osc.release_all()
             self.osc.close()
             self.glass.close()
@@ -429,7 +479,7 @@ class App:
             f"capture={'ON ' if self.capture else 'OFF'} "
             f"active={'Y' if active else 'N'} loop={self._loop_rate:5.0f}Hz "
             f"yaw={self.yaw:7.1f} pitch={self.pitch:6.1f} crouch={self.crouch:4.2f} "
-            f"move=({forward:+.1f},{strafe:+.1f}) ptr=({self.pointer_yaw:+.0f},{self.pointer_pitch:+.0f}) "
+            f"move=({forward:+.1f},{strafe:+.1f}) ptr=({self._pointer_coords[0]:+.2f},{self._pointer_coords[1]:+.2f}) "
             f"trackers={len(trackers)} "
             f"pkt={self.osc.tracker_packets} glass={self.glass.sent_packets}"
         )

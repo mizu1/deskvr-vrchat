@@ -39,7 +39,8 @@ DEFAULTS: dict[str, Any] = {
         "menu_via": "controller",  # controller | osc | both
         "jump_via": "both",  # controller | osc | both
         "pointer_key": "ALT",  # hold to aim the right hand laser with the mouse
-        "pointer_sensitivity": 0.08,  # degrees per pixel in pointer mode
+        "pointer_fov_y": 60.0,  # vertical field of view of the VR mirror, in degrees
+        "pointer_depth": 1.0,  # target depth along the view axis, in metres
     },
     "start": {
         "enabled": True,
